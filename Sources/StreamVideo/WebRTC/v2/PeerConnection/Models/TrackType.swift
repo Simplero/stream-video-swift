@@ -46,4 +46,6 @@ extension TrackType {
     public static let screenshare: Self = "screenshare"
     /// Represents an unknown track type.
     static let unknown: Self = "unknown"
+    /// The sound of an external screen share (published as `.screenShareAudio`).
+    static let screenshareAudio: Self = "screenshareAudio"
 }

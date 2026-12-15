@@ -36,6 +36,23 @@ protocol RTCAudioDeviceModuleControlling: AnyObject {
     func setVoiceProcessingEnabled(_ enabled: Bool) -> Int
     func setRecordingAlwaysPreparedMode(_ alwaysPreparedRecording: Bool) -> Int
     func setEngineAvailability(_ availability: RTCAudioEngineAvailability) -> Int
+    /// Renders without the microphone or the speakers. Input then comes only
+    /// from buffers the app injects (screen share sound).
+    func setManualRenderingMode(_ enabled: Bool) -> Int
+    var isManualRenderingModeEnabled: Bool { get }
+    /// Enables the output side without starting it.
+    func initPlayout() -> Int
+}
+
+extension RTCAudioDeviceModuleControlling {
+    /// Test doubles do not render; the WebRTC module has its own implementation.
+    func setManualRenderingMode(_ enabled: Bool) -> Int { 0 }
+    var isManualRenderingModeEnabled: Bool { false }
+    func initPlayout() -> Int { 0 }
+}
+
+extension RTCAudioDeviceModule {
+    var isManualRenderingModeEnabled: Bool { isManualRenderingMode }
 }
 
 extension RTCAudioDeviceModule: RTCAudioDeviceModuleControlling {

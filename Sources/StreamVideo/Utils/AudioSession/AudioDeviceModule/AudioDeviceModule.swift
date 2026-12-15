@@ -620,6 +620,9 @@ final class AudioDeviceModule: NSObject, RTCAudioDeviceModuleDelegate, Encodable
     ///   re-enter it to start recording before an unmute request is applied.
     func setMuted(_ isMuted: Bool) throws {
         try engineQueue.sync {
+            // The call's microphone setting (off in a send-only share session) must not mute
+            // an external screen share's sound: in manual rendering a muted input sends nothing.
+            if isMuted, isSendingExternalScreenShareAudio { return }
             try setMuted(isMuted, startRecordingIfNeeded: true)
         }
     }
@@ -685,6 +688,56 @@ final class AudioDeviceModule: NSObject, RTCAudioDeviceModuleDelegate, Encodable
             }
             isMicrophoneMutedSubject.send(true)
             throw capturePolicyError
+        }
+    }
+
+    // MARK: - External screen share sound
+
+    /// Set once this module renders an external screen share's sound. It stays set until the
+    /// call leaves (the engine stays in manual rendering), and keeps the call's microphone
+    /// setting from muting the share's sound.
+    @Atomic private(set) var isSendingExternalScreenShareAudio = false
+
+    /// Turns this module into the sound source of an external screen share:
+    /// manual rendering (no microphone, no speakers), recording on, unmuted.
+    /// From then on the published audio is only what ``enqueue(_:)`` adds.
+    /// Use it only on a call that does nothing but share.
+    func startExternalScreenShareAudio() throws {
+        isSendingExternalScreenShareAudio = true
+        try engineQueue.sync {
+            // The call's audio store already records (muted) from the join. The engine changes
+            // its input only while it is stopped.
+            let wasRecording = isRecording
+            if wasRecording { try setRecording(false) }
+            // Voice processing (Apple's echo canceller) needs the real mic and speakers.
+            let voiceProcessingResult = source.setVoiceProcessingEnabled(false)
+            log.debug("External screen share sound: voice processing off result:\(voiceProcessingResult)", subsystems: .audioRecording)
+            try throwingExecution("Unable to enable manual rendering") {
+                source.setManualRenderingMode(true)
+            }
+            // The output side must be set up before the engine starts. In manual rendering the
+            // render loop pulls playout data on every pass; with no playout format it loops
+            // forever on zero-length reads (nothing is recorded or sent), and once WebRTC starts
+            // playout for a remote stream it crashes (span index / audio_transport_impl
+            // "0 vs. 480"). The playout data goes to no device.
+            if source.isPlaying { _ = source.stopPlayout() }
+            try throwingExecution("Unable to set up the output") { source.initPlayout() }
+            log.debug(
+                "External screen share sound: manualRendering:\(source.isManualRenderingModeEnabled) wasRecording:\(wasRecording) playoutInitialized:\(source.isPlayoutInitialized)",
+                subsystems: .audioRecording
+            )
+            try setRecording(true)
+            try setMuted(false, startRecordingIfNeeded: false)
+        }
+    }
+
+    /// Stops the sound started with ``startExternalScreenShareAudio()``. The engine keeps
+    /// rendering silence until the call leaves (the share's sound track is disabled by then):
+    /// stopping recording from the capturer's stop hung in WebRTC (`stopRecording` waited on
+    /// the worker thread).
+    func stopExternalScreenShareAudio() {
+        engineQueue.sync {
+            audioBufferRenderer.stop()
         }
     }
 
@@ -878,6 +931,12 @@ final class AudioDeviceModule: NSObject, RTCAudioDeviceModuleDelegate, Encodable
         format: AVAudioFormat,
         context: [AnyHashable: Any]
     ) -> Int {
+        // Manual rendering hands over its Int16 interleaved wire format. Player nodes and taps
+        // need the standard float format (an Int16 player connection fails every render with
+        // -50); the main mixer converts to the wire format at the output.
+        let format = format.commonFormat == .pcmFormatFloat32
+            ? format
+            : AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: format.channelCount) ?? format
         engineInputContext = .init(
             engine: engine,
             source: source,
