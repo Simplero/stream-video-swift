@@ -219,7 +219,8 @@ final class StreamVideoCapturer: StreamVideoCapturing, @unchecked Sendable {
     /// ``ExternalScreenShareSource/shared``.
     static func externalScreenShareCapturer(
         with videoSource: RTCVideoSource,
-        audioDeviceModule: AudioDeviceModule
+        audioDeviceModule: AudioDeviceModule,
+        includeAudio: Bool = false
     ) -> StreamVideoCapturer {
         .init(
             videoSource: videoSource,
@@ -227,7 +228,7 @@ final class StreamVideoCapturer: StreamVideoCapturing, @unchecked Sendable {
             videoCapturerDelegate: videoSource,
             audioDeviceModule: audioDeviceModule,
             actionHandlers: [
-                ExternalScreenShareCaptureHandler(source: .shared)
+                ExternalScreenShareCaptureHandler(source: .shared, includeAudio: includeAudio)
             ]
         )
     }

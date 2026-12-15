@@ -58,6 +58,12 @@ final class LocalScreenShareMediaAdapter: LocalMediaAdapting, @unchecked Sendabl
     /// for the first time. The property help us keep track of that.
     private var hasRegisteredPrimaryTrack: Bool = false
 
+    /// The sound of an external share that includes audio. Its samples come
+    /// from ``audioDeviceModule`` in manual rendering mode (see
+    /// ``ExternalScreenShareSource/pushAudio(_:)``).
+    private var soundTrack: RTCAudioTrack?
+    private var soundTransceiver: RTCRtpTransceiver?
+
     /// Initializes a new instance of the LocalScreenShareMediaAdapter.
     ///
     /// - Parameters:
@@ -179,6 +185,8 @@ final class LocalScreenShareMediaAdapter: LocalMediaAdapting, @unchecked Sendabl
                         }
                     }
 
+                try publishSoundIfRequired(for: activeSession)
+
                 log.debug(
                     """
                     Local screenShareTracks are now published
@@ -215,6 +223,7 @@ final class LocalScreenShareMediaAdapter: LocalMediaAdapting, @unchecked Sendabl
             primaryTrack.isEnabled = false
 
             transceiverStorage.forEach { $0.value.track.isEnabled = false }
+            unpublishSound()
 
             try await stopScreenShareCapturingSession()
 
@@ -370,7 +379,7 @@ final class LocalScreenShareMediaAdapter: LocalMediaAdapting, @unchecked Sendabl
             }
         }()
 
-        return transceivers
+        let videoInfo = transceivers
             .compactMap { publishOptions, transceiver, track in
                 var trackInfo = Stream_Video_Sfu_Models_TrackInfo()
                 trackInfo.trackType = .screenShare
@@ -383,6 +392,24 @@ final class LocalScreenShareMediaAdapter: LocalMediaAdapting, @unchecked Sendabl
                 trackInfo.publishOptionID = Int32(publishOptions.id)
                 return trackInfo
             }
+        return videoInfo + soundTrackInfo(for: collectionType)
+    }
+
+    /// The `.screenShareAudio` entry while a share sends sound.
+    private func soundTrackInfo(
+        for collectionType: RTCPeerConnectionTrackInfoCollectionType
+    ) -> [Stream_Video_Sfu_Models_TrackInfo] {
+        guard let soundTrack, let soundTransceiver else { return [] }
+        if collectionType == .lastPublishOptions, soundTransceiver.sender.track == nil {
+            return []
+        }
+        var trackInfo = Stream_Video_Sfu_Models_TrackInfo()
+        trackInfo.trackType = .screenShareAudio
+        trackInfo.trackID = soundTrack.trackId
+        trackInfo.mid = soundTransceiver.mid
+        trackInfo.muted = !soundTrack.isEnabled
+        trackInfo.codec = .init(AudioCodec.opus)
+        return [trackInfo]
     }
 
     // MARK: - Screensharing
@@ -441,20 +468,92 @@ final class LocalScreenShareMediaAdapter: LocalMediaAdapting, @unchecked Sendabl
         )
 
         try await publish()
+
+        if soundTrack?.isEnabled == true {
+            try await sfuAdapter.updateTrackMuteState(
+                .screenShareAudio,
+                isMuted: false,
+                for: sessionID
+            )
+        }
     }
 
     /// Stops the current screen sharing session.
     func stopScreenSharing() async throws {
+        let hadSound = soundTrack?.isEnabled == true
         try await sfuAdapter.updateTrackMuteState(
             .screenShare,
             isMuted: true,
             for: sessionID
         )
+        if hadSound {
+            try await sfuAdapter.updateTrackMuteState(
+                .screenShareAudio,
+                isMuted: true,
+                for: sessionID
+            )
+        }
 
         try await unpublish()
     }
 
     // MARK: - Private Helpers
+
+    /// An external share with sound sends one Opus track of type
+    /// `.screenShareAudio` next to the picture, in the same stream.
+    private func publishSoundIfRequired(
+        for activeSession: ScreenShareSession
+    ) throws {
+        guard
+            activeSession.screenSharingType == .external,
+            activeSession.includeAudio
+        else {
+            unpublishSound()
+            return
+        }
+
+        let track: RTCAudioTrack
+        if let soundTrack {
+            track = soundTrack
+        } else {
+            let source = peerConnectionFactory.makeAudioSource(
+                .audioCaptureConstraints(for: .musicHighQuality)
+            )
+            track = peerConnectionFactory.makeAudioTrack(source: source)
+            soundTrack = track
+        }
+        track.isEnabled = true
+
+        if let soundTransceiver {
+            soundTransceiver.sender.track = track
+            return
+        }
+
+        let transceiverInit = RTCRtpTransceiverInit()
+        transceiverInit.direction = .sendOnly
+        transceiverInit.streamIds = ["\(sessionID)-screenshare-\(activeSession.screenSharingType)"]
+        guard
+            let transceiver = peerConnection.addTransceiver(
+                trackType: .screenshareAudio,
+                with: track,
+                init: transceiverInit
+            )
+        else {
+            log.warning("Unable to create the screen share sound transceiver.", subsystems: .webRTC)
+            return
+        }
+        try e2ee.encryptIfNeeded(
+            sender: transceiver.sender,
+            codec: AudioCodec.opus.e2eeCodecPin,
+            trackType: .audio
+        )
+        soundTransceiver = transceiver
+    }
+
+    private func unpublishSound() {
+        soundTrack?.isEnabled = false
+        soundTransceiver?.sender.track = nil
+    }
 
     /// Adds or updates a transceiver for a given track and publishing option.
     ///

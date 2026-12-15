@@ -90,7 +90,7 @@ final class StreamVideoCapturerFactory: VideoCapturerProviding {
     ///     frames.
     ///   - audioDeviceModule: The audio device module used by the capturer.
     ///   - includeAudio: Whether to capture app audio during screen sharing.
-    ///     Only valid for `.inApp`; ignored otherwise.
+    ///     Valid for `.inApp` and `.external`; ignored for `.broadcast`.
     /// - Returns: A `StreamVideoCapturer` instance configured for screen sharing.
     ///
     /// This method dynamically creates a capturer based on the screen sharing type:
@@ -119,7 +119,8 @@ final class StreamVideoCapturerFactory: VideoCapturerProviding {
         case .external:
             return StreamVideoCapturer.externalScreenShareCapturer(
                 with: source,
-                audioDeviceModule: audioDeviceModule
+                audioDeviceModule: audioDeviceModule,
+                includeAudio: includeAudio
             )
         }
     }
